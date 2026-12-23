@@ -1,0 +1,228 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_office365": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_sharedoffice365_csvtable"
+        },
+        "api": {
+          "name": "shared_office365"
+        }
+      },
+      "shared_commondataserviceforapps-1": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "ya_sharedcommondataserviceforapps_cd585"
+        },
+        "api": {
+          "name": "shared_commondataserviceforapps"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        },
+        "CSV テーブル 管理者のメール (ya_csvtable_adminmail)": {
+          "defaultValue": "なし",
+          "type": "String",
+          "metadata": {
+            "schemaName": "ya_csvtable_adminmail",
+            "description": "CSV テーブルを作成するフローが失敗したときの通知の宛先。「なし」にすると通知しない"
+          }
+        }
+      },
+      "triggers": {
+        "manual": {
+          "type": "Request",
+          "kind": "Button",
+          "inputs": {
+            "schema": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
+        }
+      },
+      "actions": {
+        "CSV_の作成": {
+          "runAfter": {},
+          "type": "Scope",
+          "actions": {
+            "行を一覧にする": {
+              "runAfter": {},
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_commondataserviceforapps-1",
+                  "operationId": "ListRecords",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps"
+                },
+                "parameters": {
+                  "entityName": "ya_members",
+                  "$filter": "createdon ne null"
+                },
+                "authentication": {
+                  "type": "Raw",
+                  "value": "@json(decodeBase64(triggerOutputs().headers['X-MS-APIM-Tokens']))['$ConnectionKey']"
+                }
+              },
+              "runtimeConfiguration": {
+                "paginationPolicy": {
+                  "minimumItemCount": 100000
+                }
+              }
+            },
+            "件数": {
+              "runAfter": {
+                "行を一覧にする": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@length(outputs('行を一覧にする')?['body/value'])",
+              "description": "元の配列で数える。CSV を改行で分けて数えると、値の中の改行の分だけ多くなる"
+            },
+            "CSV_テーブルの作成_auto": {
+              "runAfter": {
+                "件数": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Table",
+              "inputs": {
+                "from": "@outputs('行を一覧にする')?['body/value']",
+                "format": "CSV"
+              }
+            },
+            "CSV_テーブルの作成_manual": {
+              "runAfter": {
+                "件数": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Table",
+              "inputs": {
+                "from": "@outputs('行を一覧にする')?['body/value']",
+                "format": "CSV",
+                "columns": [
+                  {
+                    "header": "@{'@odata.id'}",
+                    "value": "@item()?['@odata.id']"
+                  },
+                  {
+                    "header": "顧客名",
+                    "value": "@item()?['ya_column01']"
+                  },
+                  {
+                    "header": "性別",
+                    "value": "@item()?['ya_column06@OData.Community.Display.V1.FormattedValue']"
+                  },
+                  {
+                    "header": "メール",
+                    "value": "@item()?['ya_e']"
+                  }
+                ]
+              }
+            },
+            "CSV_auto": {
+              "runAfter": {
+                "CSV_テーブルの作成_auto": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@concat(decodeUriComponent('%EF%BB%BF'), body('CSV_テーブルの作成_auto'))",
+              "description": "先頭に BOM を付ける。Excel で開いたときの文字化けを防ぐ"
+            },
+            "CSV_manual": {
+              "runAfter": {
+                "CSV_テーブルの作成_manual": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@concat(decodeUriComponent('%EF%BB%BF'), body('CSV_テーブルの作成_manual'))",
+              "description": "先頭に BOM を付ける。Excel で開いたときの文字化けを防ぐ"
+            }
+          }
+        },
+        "失敗したときの処理": {
+          "runAfter": {
+            "CSV_の作成": [
+              "Failed",
+              "TimedOut"
+            ]
+          },
+          "type": "Scope",
+          "actions": {
+            "失敗の通知先の確認": {
+              "runAfter": {},
+              "type": "If",
+              "expression": {
+                "contains": [
+                  "@parameters('CSV テーブル 管理者のメール (ya_csvtable_adminmail)')",
+                  "@@"
+                ]
+              },
+              "actions": {
+                "失敗を管理者に通知する": {
+                  "runAfter": {},
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connectionName": "shared_office365",
+                      "operationId": "SendEmailV2",
+                      "apiId": "/providers/Microsoft.PowerApps/apis/shared_office365"
+                    },
+                    "parameters": {
+                      "emailMessage/To": "@parameters('CSV テーブル 管理者のメール (ya_csvtable_adminmail)')",
+                      "emailMessage/Subject": "[CsvTable] フローが失敗しました",
+                      "emailMessage/Body": "<p>フロー「CsvTable」の実行に失敗しました。</p><p>CSV の作成に失敗しました。</p><p><a href=\"https://make.powerautomate.com/environments/@{workflow()?['tags']?['environmentName']}/flows/@{workflow()?['name']}/runs/@{workflow()?['run']?['name']}\">実行の詳細</a></p>"
+                    },
+                    "authentication": {
+                      "type": "Raw",
+                      "value": "@json(decodeBase64(triggerOutputs().headers['X-MS-APIM-Tokens']))['$ConnectionKey']"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            },
+            "失敗で終了する": {
+              "runAfter": {
+                "失敗の通知先の確認": [
+                  "Succeeded",
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ]
+              },
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "message": "CSV の作成に失敗しました。"
+                }
+              }
+            }
+          }
+        }
+      },
+      "outputs": {}
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}
